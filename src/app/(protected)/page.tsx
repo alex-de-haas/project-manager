@@ -23,6 +23,8 @@ import {
 import type { TaskWithTimeEntries, DayOff, Blocker, TimeBalance } from "@/types";
 import { accumulateOvertime } from "@/lib/time-balance";
 import { subscribeToLocalDate } from "@/lib/local-date";
+import { isCompletedWorkItem } from "@/lib/period-statistics";
+import { PeriodStatisticsDialog } from "@/features/tasks/components/PeriodStatisticsDialog";
 
 interface PeriodBalance {
   openingBalance: number;
@@ -163,7 +165,6 @@ const ChecklistModal = dynamic(
 const WEEK_STARTS_ON_MONDAY = { weekStartsOn: 1 as const };
 const MAX_VISIBLE_TASK_TAGS = 3;
 const CHIP_GAP_PX = 6;
-const COMPLETED_STATUSES = new Set(["closed", "resolved", "done", "completed"]);
 const STATUS_FILTER_OPTIONS = ["New", "Active", "Resolved", "Closed"] as const;
 const WORK_ITEM_COLUMN_STYLE: CSSProperties = {
   minWidth: "180px",
@@ -212,7 +213,7 @@ const getTaskTrackedHours = (task: TaskWithTimeEntries) =>
 const hasAzureAssignmentMismatchWarning = (task: TaskWithTimeEntries) =>
   task.external_source === "azure_devops" &&
   task.isAzureAssignedToCurrentUser === false &&
-  !COMPLETED_STATUSES.has((task.status ?? "").toLowerCase());
+  !isCompletedWorkItem(task.status);
 
 const isAzureDevOpsTaskAssignedAway = (task: TaskWithTimeEntries) =>
   task.external_source === "azure_devops" &&
@@ -585,6 +586,7 @@ function SortableRow({
 
 export default function Home() {
   const [tasks, setTasks] = useState<TaskWithTimeEntries[]>([]);
+  const [tasksLoad, setTasksLoad] = useState<{ periodKey: string; failed: boolean } | null>(null);
   const [dayOffs, setDayOffs] = useState<DayOff[]>([]);
   const [initialLoading, setInitialLoading] = useState(true);
   const [projectRequired, setProjectRequired] = useState(false);
@@ -694,7 +696,22 @@ export default function Home() {
     };
   }, [currentDate, viewMode]);
 
-  const trackerPeriodKey = `${dateRange.startDate}:${dateRange.endDate}`;
+  const { startDate, endDate } = dateRange;
+  const trackerPeriodKey = `${startDate}:${endDate}`;
+  // Saves that finish after navigation refresh the current period.
+  const activeTaskRequests = useRef<{
+    periodKey: string;
+    startDate: string;
+    endDate: string;
+    version: number;
+  } | null>(null);
+  useLayoutEffect(() => {
+    activeTaskRequests.current = { periodKey: trackerPeriodKey, startDate, endDate, version: 0 };
+    return () => {
+      activeTaskRequests.current = null;
+    };
+  }, [trackerPeriodKey, startDate, endDate]);
+
   useLayoutEffect(() => {
     const container = trackerScrollContainerRef.current;
     if (!container || lastCenteredTrackerPeriodRef.current === trackerPeriodKey) {
@@ -725,40 +742,54 @@ export default function Home() {
 
   const fetchTasks = useCallback(
     async (signal?: AbortSignal) => {
+      const periodRequests = activeTaskRequests.current;
+      if (!periodRequests || signal?.aborted) return;
+
+      const version = ++periodRequests.version;
+      const isCurrentRequest = () =>
+        !signal?.aborted &&
+        activeTaskRequests.current === periodRequests &&
+        periodRequests.version === version;
+
       try {
         const params = new URLSearchParams({
-          startDate: dateRange.startDate,
-          endDate: dateRange.endDate,
+          startDate: periodRequests.startDate,
+          endDate: periodRequests.endDate,
         });
         const response = await apiFetch(`/api/tasks?${params.toString()}`, { signal });
+        if (!isCurrentRequest()) return;
+
         if (!response.ok) {
           if (response.status === 400 || response.status === 403 || response.status === 404) {
             setProjectRequired(true);
             setTasks([]);
+            setTasksLoad({ periodKey: periodRequests.periodKey, failed: true });
             return;
           }
           throw new Error("Failed to fetch tasks");
         }
-        setProjectRequired(false);
         const data = await response.json();
+        if (!isCurrentRequest()) return;
+
+        setProjectRequired(false);
         setTasks(data);
+        setTasksLoad({ periodKey: periodRequests.periodKey, failed: false });
       } catch (err) {
-        // A superseded request (rapid week/month navigation) was aborted — ignore it so a
-        // stale response can't overwrite the newest range or surface a spurious error toast.
-        if (signal?.aborted || (err instanceof DOMException && err.name === "AbortError")) {
+        if (!isCurrentRequest() || (err instanceof DOMException && err.name === "AbortError")) {
           return;
         }
+        setTasksLoad({ periodKey: periodRequests.periodKey, failed: true });
         toast.error("Failed to load tasks", {
           description: "Please check your database connection."
         });
         console.error(err);
       } finally {
-        if (!signal?.aborted) {
+        if (isCurrentRequest()) {
           setInitialLoading(false);
         }
       }
     },
-    [dateRange]
+    []
   );
 
   const fetchDayOffs = useCallback(async (signal?: AbortSignal) => {
@@ -921,7 +952,7 @@ export default function Home() {
     const controller = new AbortController();
     fetchTasks(controller.signal);
     return () => controller.abort();
-  }, [fetchTasks]);
+  }, [fetchTasks, trackerPeriodKey]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -1036,7 +1067,7 @@ export default function Home() {
       }
       
       // For completed tasks (Resolved/Closed), only show if they have tracked time in current period
-      if (COMPLETED_STATUSES.has(status.toLowerCase())) {
+      if (isCompletedWorkItem(status)) {
         return hasTimeInPeriod;
       }
       
@@ -1424,9 +1455,9 @@ export default function Home() {
     options?: { skipNoTimeConfirmation?: boolean }
   ) => {
     const task = tasks.find((item) => item.id === taskId);
-    const isCompletedStatus = COMPLETED_STATUSES.has(newStatus.toLowerCase());
+    const isCompletedStatus = isCompletedWorkItem(newStatus);
     const wasCompletedStatus = task?.status
-      ? COMPLETED_STATUSES.has(task.status.toLowerCase())
+      ? isCompletedWorkItem(task.status)
       : false;
     const totalHoursTracked =
       task?.totalHoursTracked ??
@@ -1714,6 +1745,13 @@ export default function Home() {
                   <TooltipContent>Next period</TooltipContent>
                 </Tooltip>
               </div>
+
+              <PeriodStatisticsDialog
+                periodLabel={periodLabel}
+                periodDateKeys={periodDateKeys}
+                tasks={tasksLoad?.periodKey === trackerPeriodKey && !tasksLoad.failed ? tasks : null}
+                loadFailed={tasksLoad?.periodKey === trackerPeriodKey && tasksLoad.failed}
+              />
 
               <div className="hidden h-6 w-px bg-border sm:block" />
 
