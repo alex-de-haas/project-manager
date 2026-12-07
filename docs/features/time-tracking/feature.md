@@ -1,7 +1,7 @@
 ---
 created: 2026-05-26
-updated: 2026-11-20
-summary: Weekly and monthly time entry for work items added to Time Management, with totals, filters and Excel export.
+updated: 2026-12-07
+summary: Weekly and monthly time entry for work items added to Time Management, with totals, statistics, filters and Excel export.
 ---
 
 # Time Tracking
@@ -64,6 +64,12 @@ Expected-hour calculations use the current user's profile work schedule for the 
 
 Completed work items with no period time remain hidden from the grid so old closed work does not clutter current tracking.
 
+## Period Statistics
+
+The **Statistics** button opens a summary for the displayed week or month. It counts each task and bug with time logged by the current user in the active project once, regardless of the grid's status filter. The percentage for each type is its share of those work items.
+
+The average completion time for tasks and the average fix time for bugs use hours logged within the selected period on items currently marked Resolved or Closed. A type with no such items shows an em dash for the average.
+
 ## Overtime Balance
 
 The grid footer shows the tracked total for each day and, below it, the running overtime balance as of that day. The balance is cumulative and continues across periods: the first day of a week or month starts from the balance carried in from every earlier tracked day rather than from zero. A header chip states the carried-in balance for the displayed period.
@@ -118,6 +124,7 @@ Only work items with tracked time in the exported period are included. A task or
 
 ## Testing Expectations
 
+- Check that period statistics count each worked item once, use the selected dates and show separate averages for resolved or closed tasks and bugs. Check mixed, single-type and empty periods.
 - A long Markdown description keeps every task editor field inside the dialog on desktop and mobile. The save action remains reachable on short screens, and reopening the task restores the original Markdown.
 - Refresh discovers a previously resolved or closed bug returned from QA in a later month, including when no linked rows are visible. The existing work item and historical time entries are preserved.
 - Custom or missing provider states do not reopen final items, including items selected through local assignment, provider assignment, or visible scope, and items whose state changes after discovery. Native status snapshots still update when fetched.
