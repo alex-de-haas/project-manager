@@ -1,6 +1,6 @@
 ---
 created: 2026-09-04
-updated: 2026-09-04
+updated: 2026-12-14
 summary: A free-form internal note on each work item, shared by project members and never synced to integrations.
 ---
 
@@ -16,6 +16,17 @@ The note lives on the canonical work item, so it is shared by every member of th
 project and stays with the item across releases and across pages.
 
 ## Storage
+
+The v3 upgrade preserves nonblank release notes in release order. Identical texts appear
+once. Distinct texts keep their release IDs, and existing work item text is preserved.
+The migration requires a verified SQLite snapshot before changing the schema.
+
+For an already upgraded installation, run `node scripts/preview-release-notes.mjs old.db current.db`
+on trusted local copies. The command opens both files read-only, compares matching project
+and item identities and prints proposed additions for manual review. It skips work items
+whose text exactly matches the merged note produced by the upgrade, including any
+pre-existing work item text in the snapshot. Its output can contain private notes.
+Review conflicts before editing a note in the application.
 
 `work_items.notes` holds one note per work item, for every work item type. A note that is
 saved as blank or whitespace is stored as `NULL`, so an empty note is indistinguishable
@@ -51,6 +62,8 @@ request. Export builds its create patch document from the title, description, as
 parent link only, and status and assignment sync touch nothing else.
 
 ## Testing Expectations
+
+- Check single, conflicting and empty notes, interrupted upgrades and read-only comparison.
 
 - A note saves, updates and clears through the endpoint, including on a work item linked
   to Azure DevOps and on a user story that Time Management never lists.

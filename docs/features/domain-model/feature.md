@@ -1,6 +1,6 @@
 ---
 created: 2026-05-30
-updated: 2026-10-05
+updated: 2026-12-14
 summary: Project Manager's own domain model for work planning and time tracking, with external systems as optional integrations.
 ---
 
@@ -136,7 +136,23 @@ Project-scoped pages and APIs require an active accessible project. Explicit req
 
 Fallback to a default or first accessible project is used only when the UI has stale active-project state, such as a cookie from a previous Host identity.
 
+## Database upgrades and restore
+
+A verified SQLite snapshot precedes the transactional v4 schema upgrade. The restore
+operation checks the table and column sets, schema version and foreign keys, copies
+columns by name and converts release notes inside the restore transaction.
+For snapshots taken during a v3 to v4 upgrade, restore preserves existing
+work item notes and merges any remaining release notes.
+
+Direct restore requires the full table set. Early v3 snapshots that lack
+`time_tracking_items` fail this check and leave the current database intact.
+Keep the original snapshot and upgrade a separate copy in an isolated data
+directory before restoring it.
+
 ## Testing Expectations
+
+- Restore across fresh, partially upgraded and upgraded schemas. Reject backups
+  missing a table, including early v3 snapshots without `time_tracking_items`.
 
 Required coverage:
 

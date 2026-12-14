@@ -190,10 +190,12 @@ describe("Time Management refresh across periods", () => {
   });
 
   it("batches historical discovery and snapshots, deduplicates visible rows, and omits unavailable items", async () => {
-    for (let id = 1000; id < 1201; id++) {
-      trackedItem(id);
-      remoteItem(id);
-    }
+    db.transaction(() => {
+      for (let id = 1000; id < 1201; id++) {
+        trackedItem(id);
+        remoteItem(id);
+      }
+    })();
     const visible = trackedItem(1201, { status: "new", assignedUser: user });
     remoteItem(1201);
     snapshots.delete(1000);

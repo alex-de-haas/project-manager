@@ -1,3 +1,5 @@
+import { randomUUID } from "node:crypto";
+import { restoreSnapshot, transferReleaseNotes, verifyDatabase } from "./database-transfer";
 import Database from "better-sqlite3";
 import fs from "fs";
 import path from "path";
@@ -8,7 +10,6 @@ const databaseFileName = "project_manager.db";
 const dbPath = path.join(dataDirPath, databaseFileName);
 const backupDirPath = getBackupDirPath();
 const backupFilePrefix = path.basename(databaseFileName, ".db");
-const backupAlias = "restore_source";
 const schemaVersion = "domain-model-v4";
 
 const ensureDataDirectory = () => {
@@ -45,30 +46,20 @@ const db: any = (() => {
   }
 })();
 
-// Copy the current database file to the backup dir before applying a schema migration, so a
-// bad/incompatible migration (or an older build meeting a newer DB) is always recoverable.
-// Uses a synchronous file copy: `initDb` runs at module load on a freshly opened connection
-// with no transaction in flight, so the file is consistent at rest.
+// VACUUM INTO includes committed WAL pages. A migration must never start
+// until the snapshot has been checked and published successfully.
 const createPreMigrationBackup = (fromVersion: string | null) => {
+  fs.mkdirSync(backupDirPath, { recursive: true });
+  const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+  const safeFrom = (fromVersion ?? "unknown").replace(/[^a-zA-Z0-9._-]+/g, "-");
+  const backupPath = path.join(backupDirPath, `${backupFilePrefix}_pre-migration_${safeFrom}_${stamp}_${randomUUID().slice(0, 8)}.db`);
+  const staged = path.join(backupDirPath, randomUUID() + ".tmp");
   try {
-    if (!fs.existsSync(backupDirPath)) {
-      fs.mkdirSync(backupDirPath, { recursive: true });
-    }
-    const stamp = new Date().toISOString().replace(/[:.]/g, "-");
-    const safeFrom = (fromVersion ?? "unknown").replace(/[^a-zA-Z0-9._-]+/g, "-");
-    const backupName = `${backupFilePrefix}_pre-migration_${safeFrom}_${stamp}.db`;
-    const backupPath = path.join(backupDirPath, backupName);
-    if (!fs.existsSync(backupPath)) {
-      fs.copyFileSync(dbPath, backupPath);
-    }
-    console.warn(
-      `Schema version change detected (${fromVersion ?? "unknown"} -> ${schemaVersion}); ` +
-        `created safety backup "${backupName}" before applying migrations.`
-    );
-  } catch (error) {
-    // A failed backup must not block startup, but it should be loud.
-    console.error("Failed to create pre-migration safety backup:", error);
-  }
+    db.prepare("VACUUM INTO ?").run(staged);
+    const copy = new Database(staged, { readonly: true, fileMustExist: true });
+    try { verifyDatabase(copy); } finally { copy.close(); }
+    fs.renameSync(staged, backupPath);
+  } finally { fs.rmSync(staged, { force: true }); }
 };
 
 const initDb = () => {
@@ -90,15 +81,16 @@ const initDb = () => {
     )
     .get() as { count: number }).count;
 
-  // A schema-version change must NEVER destructively drop tables (that would wipe every
-  // project, task, time entry, etc. on the next boot). Instead we take a safety backup and
-  // let the idempotent `CREATE TABLE IF NOT EXISTS` statements plus the additive, guarded
-  // `ALTER TABLE` migrations below bring the on-disk schema forward in place. Any future
-  // breaking change should be expressed as another explicit, additive migration step here.
-  if (tableCount > 0 && currentSchemaVersion !== schemaVersion) {
+  const legacyNotes = db.prepare("SELECT 1 FROM pragma_table_info('release_items') WHERE name = 'notes'").get();
+  if (tableCount > 0 && (currentSchemaVersion !== schemaVersion || legacyNotes)) {
+    if (currentSchemaVersion && !["domain-model-v1", "domain-model-v2", "domain-model-v3", schemaVersion].includes(currentSchemaVersion))
+      throw new Error("Incompatible database version");
     createPreMigrationBackup(currentSchemaVersion);
   }
+  db.transaction(applySchema).immediate();
+};
 
+const applySchema = () => {
   db.exec(`
     CREATE TABLE IF NOT EXISTS users (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -426,6 +418,7 @@ const initDb = () => {
     .prepare("PRAGMA table_info(release_items)")
     .all() as Array<{ name: string }>;
   if (releaseItemColumns.some((column) => column.name === "notes")) {
+    transferReleaseNotes(db, "main");
     db.prepare("ALTER TABLE release_items DROP COLUMN notes").run();
   }
 
@@ -439,7 +432,8 @@ const initDb = () => {
 };
 
 if (dbAvailable) {
-  initDb();
+  try { initDb(); }
+  catch (error) { db.close(); throw error; }
 }
 
 interface BackupFileInfo {
@@ -471,8 +465,6 @@ const resolveBackupPath = (fileName: string) => {
 
   return fullPath;
 };
-
-const quoteIdentifier = (value: string) => `"${value.replace(/"/g, '""')}"`;
 
 const generateBackupFileName = () => {
   const now = new Date();
@@ -548,70 +540,7 @@ export const restoreDatabaseFromBackup = (fileName: string) => {
     throw new Error("Backup file not found");
   }
 
-  const escapedPath = backupPath.replace(/'/g, "''");
-
-  db.exec("PRAGMA foreign_keys = OFF");
-  let attached = false;
-  let transactionStarted = false;
-
-  try {
-    db.exec(`ATTACH DATABASE '${escapedPath}' AS ${backupAlias}`);
-    attached = true;
-
-    const mainTables = db
-      .prepare("SELECT name FROM main.sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'")
-      .all() as Array<{ name: string }>;
-    const sourceTables = db
-      .prepare(
-        `SELECT name FROM ${backupAlias}.sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'`
-      )
-      .all() as Array<{ name: string }>;
-
-    const sourceTableSet = new Set(sourceTables.map((table) => table.name));
-    const tablesToRestore = mainTables
-      .map((table) => table.name)
-      .filter((tableName) => sourceTableSet.has(tableName));
-
-    if (tablesToRestore.length === 0) {
-      throw new Error("Backup does not contain compatible tables");
-    }
-
-    db.exec("BEGIN");
-    transactionStarted = true;
-
-    for (const tableName of tablesToRestore) {
-      const quotedName = quoteIdentifier(tableName);
-      db.exec(`DELETE FROM main.${quotedName}`);
-      db.exec(`INSERT INTO main.${quotedName} SELECT * FROM ${backupAlias}.${quotedName}`);
-    }
-
-    const mainHasSqliteSequence = db
-      .prepare("SELECT name FROM main.sqlite_master WHERE type = 'table' AND name = 'sqlite_sequence'")
-      .get() as { name: string } | undefined;
-    const backupHasSqliteSequence = db
-      .prepare(
-        `SELECT name FROM ${backupAlias}.sqlite_master WHERE type = 'table' AND name = 'sqlite_sequence'`
-      )
-      .get() as { name: string } | undefined;
-
-    if (mainHasSqliteSequence && backupHasSqliteSequence) {
-      db.exec("DELETE FROM main.sqlite_sequence");
-      db.exec(`INSERT INTO main.sqlite_sequence SELECT * FROM ${backupAlias}.sqlite_sequence`);
-    }
-
-    db.exec("COMMIT");
-    transactionStarted = false;
-  } catch (error) {
-    if (transactionStarted) {
-      db.exec("ROLLBACK");
-    }
-    throw error;
-  } finally {
-    if (attached) {
-      db.exec(`DETACH DATABASE ${backupAlias}`);
-    }
-    db.exec("PRAGMA foreign_keys = ON");
-  }
+  restoreSnapshot(db, backupPath, schemaVersion);
 };
 
 export default db;
