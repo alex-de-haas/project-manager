@@ -55,11 +55,11 @@ export function restoreSnapshot(db: Connection, file: string, version: string) {
 
       // Validate every table before clearing any rows. ALTER TABLE appends columns
       // while a new installation may create them in a different order.
-      // An interrupted v3 upgrade can leave both notes columns, or finish the
-      // column changes before it records the new schema version.
+      // The version stamp can lead or trail the note column move. Either or
+      // both columns must exist and all other columns must match by name.
       const itemNotes = columns(db, "restore_source", "work_items").includes("notes");
       const releaseNotes = columns(db, "restore_source", "release_items").includes("notes");
-      if (!itemNotes && (!legacy || !releaseNotes)) throw new Error("Incompatible backup note columns");
+      if (!itemNotes && !releaseNotes) throw new Error("Incompatible backup note columns");
       const copies = current.map(name => {
         const target = columns(db, "main", name);
         const input = columns(db, "restore_source", name);

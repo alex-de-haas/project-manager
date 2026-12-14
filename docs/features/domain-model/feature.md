@@ -138,8 +138,20 @@ Fallback to a default or first accessible project is used only when the UI has s
 
 ## Database upgrades and restore
 
-A verified SQLite snapshot precedes the transactional v4 schema upgrade. The restore
-operation checks the table and column sets, schema version and foreign keys, copies
+Startup inspects the version, tables, columns, indexes and user display names.
+An empty database gets the current schema in one transaction. Reopening an intact
+`domain-model-v4` database runs no schema changes or data writes and preserves the
+version timestamp. Missing or unknown versions and incompatible layouts stop startup.
+
+Upgrades from recognized v1–v3 layouts and targeted v4 repairs require a verified
+SQLite snapshot first. Early settings keep their keys and values. Credentials and
+provider identities without project IDs move only when the user has exactly one
+project through ownership or membership. An ambiguous or missing project stops
+the upgrade. Early releases can lack the time tracking table. Startup creates it,
+fills missing display names from user names, moves remaining release notes and
+recreates missing indexes as needed. A failed upgrade rolls back all these changes.
+
+The restore operation checks the table and column sets, schema version and foreign keys, copies
 columns by name and converts release notes inside the restore transaction.
 For snapshots taken during a v3 to v4 upgrade, restore preserves existing
 work item notes and merges any remaining release notes.
@@ -151,6 +163,10 @@ directory before restoring it.
 
 ## Testing Expectations
 
+- Open an empty database, reopen in query-only mode, and verify unchanged rows
+  and version timestamp. Reject incompatible schemas before changing data.
+- Cover early project settings, unambiguous and ambiguous ownership, missing display
+  names, both note columns, snapshot failure, transaction rollback and retry.
 - Restore across fresh, partially upgraded and upgraded schemas. Reject backups
   missing a table, including early v3 snapshots without `time_tracking_items`.
 
