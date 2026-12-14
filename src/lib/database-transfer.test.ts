@@ -77,9 +77,69 @@ it("preserves release texts, keeps a readable v3 copy and does not migrate twice
     project: 1, workItem: 2, release, status: "review_conflict", savedText: "Same", currentText: "New",
   })));
   expect(db.prepare("SELECT notes FROM work_items WHERE id=2").get()).toEqual({ notes: "New" });
+  db.exec("UPDATE module_settings SET updated_at='2001-02-03' WHERE key='schema_version'");
+  const notes = db.prepare("SELECT notes FROM work_items ORDER BY id").pluck().all();
   db.close();
-  await load(dir);
+  const reopened = await load(dir);
+  expect(reopened.prepare("SELECT total_changes()").pluck().get()).toBe(0);
+  expect(reopened.prepare("SELECT updated_at FROM module_settings WHERE key='schema_version'").pluck().get()).toBe("2001-02-03");
+  expect(reopened.prepare("SELECT notes FROM work_items ORDER BY id").pluck().all()).toEqual(notes);
   expect(readdirSync(backupDir)).toHaveLength(1);
+});
+
+it("keeps an in-progress manual backup out of the list even when the writer is interrupted", async () => {
+  const dir = directory();
+  const db = await load(dir);
+  const { createDatabaseBackup, listDatabaseBackups } = await import("./db");
+  const backup = db.backup.bind(db);
+  let visible: string[] | undefined;
+  vi.spyOn(db, "backup").mockImplementationOnce(file => backup(file, {
+    progress: () => {
+      visible = listDatabaseBackups().map(entry => entry.fileName);
+      throw new Error("Interrupted");
+    },
+  }));
+  await expect(createDatabaseBackup("partial.db")).rejects.toThrow("Interrupted");
+  expect(visible).toEqual([]);
+  expect(readdirSync(join(dir, "backups"))).toEqual([]);
+});
+
+it("publishes only the first completed backup when two requests use the same name", async () => {
+  const dir = directory();
+  const db = await load(dir);
+  const { createDatabaseBackup, listDatabaseBackups } = await import("./db");
+  const backup = db.backup.bind(db);
+  const release = Promise.withResolvers<void>();
+  vi.spyOn(db, "backup").mockImplementationOnce(async path => {
+    await release.promise;
+    return backup(path);
+  });
+  const pending = createDatabaseBackup("same.db");
+  try {
+    await createDatabaseBackup("same.db");
+    db.exec("INSERT INTO users (host_user_id, name) VALUES ('late','New')");
+  } finally {
+    release.resolve();
+    await expect(pending).rejects.toThrow(/already exists/);
+  }
+  expect(listDatabaseBackups().map(entry => entry.fileName)).toEqual(["same.db"]);
+  const saved = new Database(join(dir, "backups", "same.db"), { readonly: true });
+  open.add(saved);
+  expect(saved.prepare("SELECT name FROM users").all()).toEqual([]);
+  expect(readdirSync(join(dir, "backups"))).toEqual(["same.db"]);
+});
+
+it("refuses to publish a manual backup that fails verification", async () => {
+  const dir = directory();
+  const db = await load(dir);
+  const { createDatabaseBackup, listDatabaseBackups } = await import("./db");
+  vi.spyOn(db, "backup").mockImplementationOnce(async path => {
+    writeFileSync(path, "");
+    return { totalPages: 0, remainingPages: 0 };
+  });
+  await expect(createDatabaseBackup("empty.db")).rejects.toThrow("Empty database snapshot");
+  expect(listDatabaseBackups()).toEqual([]);
+  expect(readdirSync(join(dir, "backups"))).toEqual([]);
 });
 
 it.each(["domain-model-v3", version])("restores a %s safety copy containing both note columns", async schema => {
@@ -108,6 +168,19 @@ it.each(["domain-model-v3", version])("restores a %s safety copy containing both
     expect(db.pragma("foreign_keys", { simple: true })).toBe(1);
   }
   expect(preview(source, dir)).toEqual([]);
+});
+
+it("restores the safety copy when a v4 stamp preceded the note column move", async () => {
+  const dir = directory();
+  await legacy(dir);
+  const partial = new Database(file(dir));
+  partial.prepare("UPDATE module_settings SET value=? WHERE key='schema_version'").run(version);
+  partial.close();
+  check(await load(dir));
+  const backups = join(dir, "backups");
+  const restored = await load(directory());
+  restoreSnapshot(restored, join(backups, readdirSync(backups)[0]), version);
+  check(restored);
 });
 
 it("restores a completed column move before the v3 schema version was updated", async () => {
@@ -159,4 +232,52 @@ it("stops before changing v3 when the backup directory is unavailable", async ()
   const original = new Database(file(dir), { readonly: true });
   open.add(original);
   expect(original.prepare("SELECT notes FROM release_items WHERE id=1").get()).toEqual({ notes: "Alpha" });
+});
+
+it("rolls back the column move and backfill on a late failure and can retry from the original rows", async () => {
+  const dir = directory();
+  await legacy(dir);
+  const original = new Database(file(dir));
+  open.add(original);
+  original.exec(`
+    DROP TABLE time_tracking_items;
+    CREATE TRIGGER reject_version BEFORE UPDATE OF value ON module_settings
+    WHEN NEW.key = 'schema_version' BEGIN SELECT RAISE(ABORT, 'Late failure'); END;
+  `);
+  await expect(load(dir)).rejects.toThrow("Late failure");
+  expect(original.prepare("SELECT notes FROM release_items WHERE id=1").get()).toEqual({ notes: "Alpha" });
+  expect(original.prepare("SELECT app_display_name FROM users").pluck().get()).toBeNull();
+  expect(original.prepare("SELECT 1 FROM pragma_table_info('work_items') WHERE name='notes'").get()).toBeUndefined();
+  expect(original.prepare("SELECT 1 FROM sqlite_master WHERE name='time_tracking_items'").get()).toBeUndefined();
+  expect(original.prepare("SELECT value FROM module_settings WHERE key='schema_version'").pluck().get()).toBe("domain-model-v3");
+  original.exec("DROP TRIGGER reject_version");
+  original.close();
+  const upgraded = await load(dir);
+  check(upgraded);
+  expect(upgraded.prepare("SELECT app_display_name FROM users").pluck().get()).toBe("Person");
+  expect(upgraded.prepare("SELECT COUNT(*) FROM time_tracking_items").pluck().get()).toBe(0);
+  expect(readdirSync(join(dir, "backups"))).toHaveLength(2);
+});
+
+it("takes a readable safety copy before repairing a v4 backfill and missing index", async () => {
+  const dir = directory();
+  const current = await load(dir);
+  current.exec(`
+    INSERT INTO users (host_user_id, name) VALUES ('u', 'Person');
+    UPDATE module_settings SET updated_at='2001-02-03' WHERE key='schema_version';
+    DROP INDEX idx_users_normalized_email;
+  `);
+  current.close();
+  const repaired = await load(dir);
+  expect(repaired.prepare("SELECT app_display_name FROM users").pluck().get()).toBe("Person");
+  expect(repaired.prepare("SELECT 1 FROM sqlite_master WHERE name='idx_users_normalized_email'").get()).toBeDefined();
+  expect(repaired.prepare("SELECT updated_at FROM module_settings WHERE key='schema_version'").pluck().get()).toBe("2001-02-03");
+  const backups = join(dir, "backups");
+  const original = new Database(join(backups, readdirSync(backups)[0]), { readonly: true });
+  open.add(original);
+  expect(original.prepare("SELECT app_display_name FROM users").pluck().get()).toBeNull();
+  repaired.close();
+  const reopened = await load(dir);
+  expect(reopened.prepare("SELECT total_changes()").pluck().get()).toBe(0);
+  expect(readdirSync(backups)).toHaveLength(1);
 });

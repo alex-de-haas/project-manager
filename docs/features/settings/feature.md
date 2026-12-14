@@ -1,6 +1,6 @@
 ---
 created: 2026-05-23
-updated: 2026-10-05
+updated: 2026-12-14
 summary: Profile, project, release, AI provider and backup settings, with administrative tabs for Hosty administrators.
 ---
 
@@ -56,6 +56,12 @@ The Releases tab lists releases for the active project as compact reorderable ca
 
 The Backups tab allows administrators to create database snapshot files and review existing backup files in a table. New automatic backup files use the `project_manager_backup_YYYYMMDD_HHMMSS.db` naming pattern. Each backup row has actions for restoring from that backup or deleting the backup file.
 
+Manual backups are written to a temporary file in the backup directory. After
+SQLite integrity and schema checks, the app publishes the file with a hard link.
+This requires a filesystem that supports hard links. An interrupted write stays
+out of the list. If two requests choose the same name, the first publication wins
+and the other request reports that the name already exists.
+
 The app creates `project_manager.db` from the current fresh schema when it starts with empty storage. The legacy `time_tracker.db` database name is not reused for the new domain model.
 
 ## AI Settings
@@ -93,4 +99,6 @@ Required coverage:
   and Releases are disabled without an active project and request no project-scoped data.
 - Saving an Azure DevOps account link resolves and shows the token's identity; backups use the
   `project_manager_backup_YYYYMMDD_HHMMSS.db` name and can be restored or deleted per row.
+- Interrupt a backup, reject an invalid snapshot and race two requests for the
+  same name. Only a verified, complete file should be listed or restored.
 - Checklist generation stays unavailable until both the AI provider base URL and model are saved.
