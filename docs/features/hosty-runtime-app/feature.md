@@ -239,7 +239,7 @@ The root layout runs the app SDK's `launchModeBootstrapScript` in `<head>` and m
 
 ## Observability
 
-The Next.js Node runtime registers OpenTelemetry only when Hosty supplies an OTLP endpoint. Its Node SDK uses the configured trace and metric exporters and the injected resource attributes. The console bridge forwards redacted, rate-limited structured logs over OTLP protobuf and preserves normal stdout/stderr. Logs emitted inside an active span carry its trace and span identifiers.
+The Next.js Node runtime registers OpenTelemetry only when Hosty supplies an OTLP endpoint. Its Node SDK uses the configured trace exporter and the injected resource attributes. The console bridge forwards redacted, rate-limited structured logs over OTLP protobuf and preserves normal stdout/stderr. Logs emitted inside an active span carry its trace and span identifiers.
 
 ## Testing Expectations
 

@@ -1,3 +1,4 @@
+import { UndiciInstrumentation } from "@opentelemetry/instrumentation-undici";
 import { NodeSDK } from "@opentelemetry/sdk-node";
 import { envDetector } from "@opentelemetry/resources";
 
@@ -13,6 +14,9 @@ export function setupNodeTelemetry(): void {
   sdk = new NodeSDK({
     serviceName: process.env.OTEL_SERVICE_NAME ?? "project-manager",
     resourceDetectors: [envDetector],
+    // The previous integration had no metric readers configured.
+    metricReaders: [],
+    instrumentations: [new UndiciInstrumentation()],
     logRecordProcessors: [createOtlpLogProcessor()],
   });
   sdk.start();
