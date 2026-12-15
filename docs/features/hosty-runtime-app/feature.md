@@ -1,6 +1,6 @@
 ---
 created: 2026-06-02
-updated: 2026-10-30
+updated: 2026-12-15
 summary: Project Manager runs as a Hosty runtime app that relies on Core for login, roles, assignments and app access.
 ---
 
@@ -236,6 +236,10 @@ operating system never overwrites a theme the operator picked with the toggle.
 ## Launch Mode Detection
 
 The root layout runs the app SDK's `launchModeBootstrapScript` in `<head>` and mounts `HostLaunchBridge`, which resolve the launch mode — a shell-declared `hosty_launch` query parameter (`embedded`, `native`, or `standalone`) first, then the value persisted for the tab, then the frame heuristic — and stamp it onto `<html>` as `data-hosty-launch`. The top navigation links (both the desktop bar and the mobile menu) duplicate the manifest `ui.navigation` a surrounding shell renders, so they carry the SDK's `hosty-shell-chrome` class and are hidden by an unlayered CSS rule whenever the mode is not `standalone`. The project switcher is contextual — no shell renders one — so it stays visible in every launch mode; under a shell the header card collapses around it.
+
+## Observability
+
+The Next.js Node runtime registers OpenTelemetry only when Hosty supplies an OTLP endpoint. Its Node SDK uses the configured trace exporter and the injected resource attributes. The console bridge forwards redacted, rate-limited structured logs over OTLP protobuf and preserves normal stdout/stderr. Logs emitted inside an active span carry its trace and span identifiers.
 
 ## Testing Expectations
 

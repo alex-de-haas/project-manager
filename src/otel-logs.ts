@@ -1,10 +1,9 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { format } from "node:util";
 
-import { logs, SeverityNumber } from "@opentelemetry/api-logs";
+import { logs, SeverityNumber } from "@opentelemetry/api";
 import { OTLPLogExporter } from "@opentelemetry/exporter-logs-otlp-proto";
-import { detectResources, envDetector } from "@opentelemetry/resources";
-import { BatchLogRecordProcessor, LoggerProvider } from "@opentelemetry/sdk-logs";
+import { BatchLogRecordProcessor } from "@opentelemetry/sdk-logs";
 
 type ConsoleMethod = "log" | "info" | "warn" | "error" | "debug";
 
@@ -48,10 +47,7 @@ const exportSuppression = new AsyncLocalStorage<boolean>();
 // logging. The log resource is detected from the injected OTEL_RESOURCE_ATTRIBUTES (incl. hosty.app.id,
 // which Core uses to attribute each record to this app). See docs/features/observability.md in the
 // Hosty Core platform repo (not this one).
-export function setupOtlpLogs(): void {
-  if (configured) return;
-  configured = true;
-
+export function createOtlpLogProcessor(): BatchLogRecordProcessor {
   // The OTLP/proto exporter reads OTEL_EXPORTER_OTLP_ENDPOINT (appends /v1/logs) from the environment.
   // Wrap export() so the whole async ship runs inside the suppression context (see exportSuppression).
   const exporter = new OTLPLogExporter();
@@ -59,20 +55,12 @@ export function setupOtlpLogs(): void {
   exporter.export = (records, resultCallback) =>
     exportSuppression.run(true, () => originalExport(records, resultCallback));
 
-  const provider = new LoggerProvider({
-    resource: detectResources({ detectors: [envDetector] }),
-    processors: [new BatchLogRecordProcessor({ exporter })],
-  });
-  logs.setGlobalLoggerProvider(provider);
+  return new BatchLogRecordProcessor({ exporter });
+}
 
-  // Flush buffered records on container stop (SIGTERM) / Ctrl-C (SIGINT) so the last ~5s batch isn't
-  // lost. These are additive `once` listeners — Next's own shutdown handling still runs.
-  const shutdown = (): void => {
-    void provider.shutdown().catch(() => undefined);
-  };
-  process.once("SIGTERM", shutdown);
-  process.once("SIGINT", shutdown);
-
+export function setupOtlpLogs(): void {
+  if (configured) return;
+  configured = true;
   const logger = logs.getLogger("console");
   const levels: ReadonlyArray<[ConsoleMethod, SeverityNumber, string]> = [
     ["log", SeverityNumber.INFO, "INFO"],
