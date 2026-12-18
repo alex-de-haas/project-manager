@@ -6,16 +6,11 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import dynamic from "next/dynamic";
 import {
   addMonths,
-  eachDayOfInterval,
-  endOfMonth,
-  endOfWeek,
   format,
   isSameMonth,
   isSaturday,
   isSunday,
   isToday,
-  startOfMonth,
-  startOfWeek,
   subMonths,
 } from "date-fns";
 import { ChevronLeft, ChevronRight } from "lucide-react";
@@ -23,6 +18,7 @@ import { ChevronLeft, ChevronRight } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { getDayOffCalendar } from "@/features/day-offs/calendar";
 import type { DayOff } from "@/types";
 
 const DayOffsModal = dynamic(
@@ -37,7 +33,6 @@ type DayOffWithUser = DayOff & {
   user_name?: string;
 };
 
-const WEEK_STARTS_ON_MONDAY = { weekStartsOn: 1 as const };
 const WEEKDAY_LABELS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 
 // Distinct, theme-friendly hues assigned per user. Solid hex is used for the
@@ -75,25 +70,8 @@ export default function DayOffsCalendarPage() {
     return colorForIndex(userId);
   }, []);
 
-  const monthRange = useMemo(() => {
-    const monthStart = startOfMonth(currentMonth);
-    const monthEnd = endOfMonth(currentMonth);
-    return {
-      startDate: format(monthStart, "yyyy-MM-dd"),
-      endDate: format(monthEnd, "yyyy-MM-dd"),
-      monthStart,
-      monthEnd,
-    };
-  }, [currentMonth]);
-
-  const calendarDays = useMemo(
-    () =>
-      eachDayOfInterval({
-        start: startOfWeek(monthRange.monthStart, WEEK_STARTS_ON_MONDAY),
-        end: endOfWeek(monthRange.monthEnd, WEEK_STARTS_ON_MONDAY),
-      }),
-    [monthRange.monthEnd, monthRange.monthStart]
-  );
+  const calendar = useMemo(() => getDayOffCalendar(currentMonth), [currentMonth]);
+  const monthEntryCount = dayOffs.filter(calendar.inMonth).length;
 
   const dayOffsByDate = useMemo(() => {
     const grouped = new Map<string, DayOffWithUser[]>();
@@ -113,12 +91,9 @@ export default function DayOffsCalendarPage() {
   const fetchDayOffs = useCallback(async () => {
     setLoading(true);
     try {
-      const teamDayOffsUrl = `/api/day-offs?allUsers=true&startDate=${monthRange.startDate}&endDate=${monthRange.endDate}`;
-      const currentUserDayOffsUrl = `/api/day-offs?startDate=${monthRange.startDate}&endDate=${monthRange.endDate}`;
-
       const [teamResponse, currentUserResponse] = await Promise.all([
-        apiFetch(teamDayOffsUrl),
-        apiFetch(currentUserDayOffsUrl),
+        apiFetch(calendar.teamUrl),
+        apiFetch(calendar.userUrl),
       ]);
 
       if (!teamResponse.ok || !currentUserResponse.ok) {
@@ -139,13 +114,13 @@ export default function DayOffsCalendarPage() {
     } finally {
       setLoading(false);
     }
-  }, [monthRange.endDate, monthRange.startDate]);
+  }, [calendar.teamUrl, calendar.userUrl]);
 
   useEffect(() => {
     fetchDayOffs();
   }, [fetchDayOffs]);
 
-  const usersInMonth = useMemo(() => {
+  const usersInCalendar = useMemo(() => {
     const byUser = new Map<number, string>();
     for (const dayOff of dayOffs) {
       if (dayOff.user_id == null) continue;
@@ -229,7 +204,7 @@ export default function DayOffsCalendarPage() {
 
                 {!loading && (
                   <div className="grid grid-cols-7 gap-2">
-                    {calendarDays.map((day) => {
+                    {calendar.days.map((day) => {
                       const dateKey = format(day, "yyyy-MM-dd");
                       const entries = dayOffsByDate.get(dateKey) ?? [];
                       const inCurrentMonth = isSameMonth(day, currentMonth);
@@ -348,14 +323,14 @@ export default function DayOffsCalendarPage() {
                 Weekend
               </Badge>
               <span className="ml-2">
-                Showing {dayOffs.length} {dayOffs.length === 1 ? "entry" : "entries"} in{" "}
+                Showing {monthEntryCount} {monthEntryCount === 1 ? "entry" : "entries"} in{" "}
                 {format(currentMonth, "MMMM yyyy")}
               </span>
             </div>
-            {usersInMonth.length > 0 && (
+            {usersInCalendar.length > 0 && (
               <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-xs text-muted-foreground">
                 <span>Users:</span>
-                {usersInMonth.map((user) => {
+                {usersInCalendar.map((user) => {
                   const color = colorForUser(user.id);
 
                   return (
