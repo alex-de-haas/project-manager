@@ -1,6 +1,6 @@
 ---
 created: 2026-05-30
-updated: 2026-12-14
+updated: 2026-12-18
 summary: Project Manager's own domain model for work planning and time tracking, with external systems as optional integrations.
 ---
 
@@ -130,6 +130,8 @@ Days off are global per user. They are not project records and remain available 
 
 The Calendar page stays reachable without an active project. Time Management and Release Planning remain visible, but show a project-required empty state when no active project can be resolved.
 
+The team calendar shows days off on weekdays across all visible Monday-to-Sunday weeks, including dates in adjacent months and years. Weekend cells omit individual days off. The monthly total and the personal list in Manage Days Off cover only the selected month.
+
 ## Project Context
 
 Project-scoped pages and APIs require an active accessible project. Explicit requests for an unavailable project fail with a clear `403` or `404` instead of silently falling back.
@@ -163,6 +165,7 @@ directory before restoring it.
 
 ## Testing Expectations
 
+- Check that the calendar loads the first and last visible weeks across month and year boundaries and keeps the total and personal list limited to the selected month.
 - Open an empty database, reopen in query-only mode, and verify unchanged rows
   and version timestamp. Reject incompatible schemas before changing data.
 - Cover early project settings, unambiguous and ambiguous ownership, missing display
